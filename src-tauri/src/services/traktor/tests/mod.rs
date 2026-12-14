@@ -443,11 +443,7 @@ fn non_drive_volume_resolves_identically_on_every_os() {
     };
 
     let sep = std::path::MAIN_SEPARATOR;
-    let expected = if cfg!(windows) {
-        format!("Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
-    } else {
-        format!("{sep}Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
-    };
+    let expected = format!("/Volumes/Music{sep}DJ{sep}Tracks{sep}song.mp3");
     assert_eq!(resolved, expected);
 }
 
@@ -462,11 +458,7 @@ fn non_drive_primary_key_resolves_identically_on_every_os() {
     };
 
     let sep = std::path::MAIN_SEPARATOR;
-    let expected = if cfg!(windows) {
-        format!("Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
-    } else {
-        format!("{sep}Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
-    };
+    let expected = format!("/Volumes/Music{sep}DJ{sep}Tracks{sep}song.mp3");
     assert_eq!(resolved, expected);
 }
 
