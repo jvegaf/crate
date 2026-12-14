@@ -23,20 +23,29 @@ fn track<'a>(plan: &'a ImportPlan, title: &str) -> &'a MappedTrack {
 
 /// Build the expected native path for a `VOLUME + DIR + FILE` triple without
 /// reusing the production mapper, so the assertion is not a tautology.
-fn expected_path(volume: &str, segments: &[&str], file: &str) -> String {
-    let sep = std::path::MAIN_SEPARATOR;
-    let mut parts: Vec<String> = Vec::new();
-    if cfg!(windows) && !volume.is_empty() {
-        parts.push(volume.to_string());
-    }
-    parts.extend(segments.iter().map(|s| s.to_string()));
-    parts.push(file.to_string());
-    let joined = parts.join(&sep.to_string());
+fn expected_windows_drive_path(volume: &str, segments: &[&str], file: &str) -> String {
     if cfg!(windows) {
-        joined
-    } else {
-        format!("{sep}{joined}")
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        let mut parts = vec![volume.to_string()];
+        parts.extend(segments.iter().map(|s| s.to_string()));
+        parts.push(file.to_string());
+        return parts.join(&sep);
     }
+
+    let mount = path::conventional_mount_root(volume);
+    let mount_exists = mount.as_ref().is_some_and(|p| p.is_dir());
+    if let (Some(root), true) = (mount, mount_exists) {
+        let mut resolved = root;
+        for segment in segments {
+            resolved.push(segment);
+        }
+        resolved.push(file);
+        return resolved.to_string_lossy().to_string();
+    }
+
+    let mut all: Vec<&str> = segments.to_vec();
+    all.push(file);
+    format!("{volume}/{}", all.join("/"))
 }
 
 #[test]
@@ -219,14 +228,14 @@ fn ambiguous_bare_note_name_is_reported_unresolved() {
 #[test]
 fn file_names_decode_xml_entities_and_typographic_apostrophes() {
     let plan = fixture_plan();
-    let entity = expected_path(
+    let entity = expected_windows_drive_path(
         "C:",
         &["Users", "dj", "Music", "BOX", "One"],
         "Alpha - Grid & Hot.mp3",
     );
     assert_eq!(track(&plan, "Grid & Hot").file_path, entity);
 
-    let apostrophe = expected_path(
+    let apostrophe = expected_windows_drive_path(
         "C:",
         &["Users", "dj", "Music", "BOX", "One"],
         "Beta - Don’t Stop.mp3",
@@ -356,6 +365,112 @@ fn primary_key_path_matches_the_location_triple() {
 }
 
 #[test]
+fn windows_drive_location_unresolved_when_mount_absent() {
+    if cfg!(windows) {
+        return;
+    }
+    let probe = |_p: &std::path::Path| false;
+    let result =
+        path::resolve_location_with("C:", "/:Users/:dj/:Music/:BOX/:2609/:", "a.mp3", &probe);
+    assert_eq!(
+        result,
+        path::LocationResolution::UnresolvedWindowsDrive {
+            display_path: "C:/Users/dj/Music/BOX/2609/a.mp3".to_string(),
+            volume: "C:".to_string(),
+        }
+    );
+
+    let key = path::resolve_primary_key_with("C:/:Users/:dj/:Music/:BOX/:2609/:a.mp3", &probe);
+    assert_eq!(key, result);
+}
+
+#[test]
+fn windows_drive_location_resolves_against_conventional_mount_when_present() {
+    if cfg!(windows) {
+        let probe = |_p: &std::path::Path| false;
+        let result =
+            path::resolve_location_with("C:", "/:Users/:dj/:Music/:BOX/:2609/:", "a.mp3", &probe);
+        let resolved = match result {
+            path::LocationResolution::Resolved(path) => path,
+            other => panic!("expected resolved on Windows, got {other:?}"),
+        };
+        assert!(resolved.starts_with("C:"));
+        assert!(resolved.ends_with("a.mp3"));
+        assert!(resolved.contains("Users"));
+        return;
+    }
+
+    let Some(mount_root) = path::conventional_mount_root("C:") else {
+        // No conventional mount-root convention on this OS: only the unresolved outcome exists.
+        let probe = |_p: &std::path::Path| true;
+        let result =
+            path::resolve_location_with("C:", "/:Users/:dj/:Music/:BOX/:2609/:", "a.mp3", &probe);
+        assert!(matches!(
+            result,
+            path::LocationResolution::UnresolvedWindowsDrive { .. }
+        ));
+        return;
+    };
+
+    let probe = |p: &std::path::Path| p == mount_root.as_path();
+    let result =
+        path::resolve_location_with("C:", "/:Users/:dj/:Music/:BOX/:2609/:", "a.mp3", &probe);
+    let resolved = match result {
+        path::LocationResolution::Resolved(path) => path,
+        other => panic!("expected resolved against mount root, got {other:?}"),
+    };
+    let mut expected = mount_root.clone();
+    for segment in ["Users", "dj", "Music", "BOX", "2609"] {
+        expected.push(segment);
+    }
+    expected.push("a.mp3");
+    assert_eq!(resolved, expected.to_string_lossy().to_string());
+
+    let key = path::resolve_primary_key_with("C:/:Users/:dj/:Music/:BOX/:2609/:a.mp3", &probe);
+    assert_eq!(key.path(), resolved);
+    assert!(key.is_resolved());
+}
+
+#[test]
+fn non_drive_volume_resolves_identically_on_every_os() {
+    let probe =
+        |_p: &std::path::Path| panic!("mount probe must not be called for a non-drive volume");
+    let result =
+        path::resolve_location_with("/Volumes/Music", "/:DJ/:Tracks/:", "song.mp3", &probe);
+    let resolved = match result {
+        path::LocationResolution::Resolved(path) => path,
+        other => panic!("expected resolved, got {other:?}"),
+    };
+
+    let sep = std::path::MAIN_SEPARATOR;
+    let expected = if cfg!(windows) {
+        format!("Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
+    } else {
+        format!("{sep}Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
+    };
+    assert_eq!(resolved, expected);
+}
+
+#[test]
+fn non_drive_primary_key_resolves_identically_on_every_os() {
+    let probe =
+        |_p: &std::path::Path| panic!("mount probe must not be called for a non-drive volume");
+    let result = path::resolve_primary_key_with("/Volumes/Music/:DJ/:Tracks/:song.mp3", &probe);
+    let resolved = match result {
+        path::LocationResolution::Resolved(path) => path,
+        other => panic!("expected resolved, got {other:?}"),
+    };
+
+    let sep = std::path::MAIN_SEPARATOR;
+    let expected = if cfg!(windows) {
+        format!("Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
+    } else {
+        format!("{sep}Volumes{sep}Music{sep}DJ{sep}Tracks{sep}song.mp3")
+    };
+    assert_eq!(resolved, expected);
+}
+
+#[test]
 fn info_fields_map_onto_crate_columns() {
     let plan = fixture_plan();
     let t = track(&plan, "Grid & Hot");
@@ -439,6 +554,27 @@ fn real_collection() {
     let distinct_paths: std::collections::HashSet<&str> =
         plan.tracks.iter().map(|t| t.file_path.as_str()).collect();
     assert_eq!(distinct_paths.len(), 264);
+
+    // Location resolution (T3): C: drive entries resolve only when a conventional mount
+    // root exists on this host (or on Windows). No entry is silently mangled.
+    let resolved = plan.tracks.iter().filter(|t| t.location_resolved).count();
+    let unresolved = plan.tracks.iter().filter(|t| !t.location_resolved).count();
+    eprintln!("location resolution: resolved={resolved} unresolved={unresolved}");
+    assert_eq!(resolved + unresolved, 264);
+    let mount = path::conventional_mount_root("C:");
+    let mount_exists = mount.as_ref().is_some_and(|p| p.is_dir());
+    if mount_exists || cfg!(windows) {
+        assert_eq!(resolved, 264);
+        assert_eq!(unresolved, 0);
+    } else {
+        assert_eq!(unresolved, 264);
+        assert_eq!(resolved, 0);
+        assert!(
+            plan.tracks.iter().all(|t| t.file_path.starts_with("C:")),
+            "unresolved Windows-drive paths must preserve the drive"
+        );
+    }
+
     assert_eq!(plan.report.totals.grids, 246);
     // 246 memory/grid cues with HOTCUE=-1 are grids, not Crate cues.
     assert_eq!(plan.report.playlists_by_type.smartlists, 3);

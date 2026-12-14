@@ -33,6 +33,10 @@ pub struct MappedCue {
     pub name: Option<String>,
 }
 
+fn default_location_resolved() -> bool {
+    true
+}
+
 /// A track as it would be imported.
 ///
 /// Fields with no Crate column (`filesize_kb`, `release_date`, `playtime_s`,
@@ -41,6 +45,12 @@ pub struct MappedCue {
 #[derive(Debug, Clone, Serialize)]
 pub struct MappedTrack {
     pub file_path: String,
+    /// Whether `file_path` could be resolved to a host path on this machine.
+    ///
+    /// `false` means a Windows drive-letter volume has no matching mount root on this
+    /// non-Windows host; the real import must report it as unresolved, never as a missing file.
+    #[serde(default = "default_location_resolved")]
+    pub location_resolved: bool,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -355,11 +365,13 @@ fn map_cue(cue: &NmlCue, file_path: &str, warnings: &mut ImportWarnings) -> Opti
 }
 
 fn map_track(track: &NmlTrack, report: &mut ImportReport) -> MappedTrack {
-    let file_path = path::resolve_location(
+    let location = path::resolve_location(
         track.location.volume.as_deref().unwrap_or(""),
         &track.location.dir,
         &track.location.file,
     );
+    let location_resolved = location.is_resolved();
+    let file_path = location.into_path();
     let warning = || TrackWarning {
         file_path: file_path.clone(),
         title: track.title.clone(),
@@ -425,6 +437,7 @@ fn map_track(track: &NmlTrack, report: &mut ImportReport) -> MappedTrack {
 
     MappedTrack {
         file_path,
+        location_resolved,
         title: track.title.clone(),
         artist: track.artist.clone(),
         album: track.album.clone(),
@@ -520,7 +533,7 @@ fn map_playlist(
         .track_keys
         .iter()
         .map(|key| {
-            let path = path::resolve_primary_key(key);
+            let path = path::resolve_primary_key(key).into_path();
             let resolved = known_paths.contains(&path);
             if !resolved {
                 report.warnings.unresolved_playlist_references.push(

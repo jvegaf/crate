@@ -34,7 +34,10 @@ const PLAYLIST_CONTEXT_LIBRARY: &str = "library";
 
 /// A Traktor entry that could not be imported, with the reason it was skipped.
 ///
-/// `reason` is one of `"file-not-found"`, `"hash-failed"` or `"metadata-failed"`.
+/// `reason` is one of `"file-not-found"`, `"location-unresolved"`, `"hash-failed"` or
+/// `"metadata-failed"`. `"location-unresolved"` means a Windows drive-letter volume has no
+/// matching mount root on this host (the path was not existence-checked, so it is never
+/// misreported as `"file-not-found"`).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UnmatchedTraktorTrack {
     pub file_path: String,
@@ -230,6 +233,13 @@ impl TraktorImportService {
         track: &MappedTrack,
         outcome: &mut TraktorImportOutcome,
     ) -> Result<Option<String>> {
+        if !track.location_resolved {
+            outcome
+                .unmatched
+                .push(unmatched(track, "location-unresolved"));
+            return Ok(None);
+        }
+
         let path = PathBuf::from(&track.file_path);
         if !path.exists() {
             outcome.unmatched.push(unmatched(track, "file-not-found"));
@@ -1270,5 +1280,51 @@ mod tests {
             1,
             "an empty NML node is not an assertion that the playlist is empty"
         );
+    }
+
+    #[test]
+    fn unresolved_windows_drive_is_reported_as_location_unresolved() {
+        if cfg!(windows) {
+            return;
+        }
+        let mount = crate::services::traktor::path::conventional_mount_root("C:");
+        if mount.as_ref().is_some_and(|p| p.is_dir()) {
+            // On a host where the conventional mount root exists, this case resolves instead.
+            return;
+        }
+
+        let (service, _conn, tmp) = test_service();
+        let nml = r#"<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<NML VERSION="20"><COLLECTION ENTRIES="1">
+  <ENTRY TITLE="Windows Track" ARTIST="DJ"><LOCATION DIR="/:Users/:dj/:Music/:BOX/:2609/:" FILE="track.mp3" VOLUME="C:"></LOCATION></ENTRY>
+</COLLECTION></NML>"#;
+        let nml_path = write_nml(&tmp, nml);
+
+        let outcome = service.import(&nml_path).unwrap();
+
+        assert_eq!(outcome.ingested, 0);
+        assert_eq!(outcome.matched, 0);
+        assert_eq!(outcome.unmatched.len(), 1);
+        assert_eq!(outcome.unmatched[0].reason, "location-unresolved");
+        assert_eq!(outcome.unmatched[0].title.as_deref(), Some("Windows Track"));
+        assert!(
+            outcome.unmatched[0].file_path.starts_with("C:"),
+            "unresolved path should preserve the drive, got: {}",
+            outcome.unmatched[0].file_path
+        );
+    }
+
+    #[test]
+    fn missing_file_is_reported_as_file_not_found_not_unresolved() {
+        let (service, _conn, tmp) = test_service();
+        // Use a non-drive path that resolves on every OS: place a location relative to a
+        // volume-less absolute dir so the resolver produces a normal host path.
+        let missing = tmp.path().join("definitely-missing.wav");
+        let nml_path = write_nml(&tmp, &nml(&[entry(&missing, "Missing", full_body())]));
+
+        let outcome = service.import(&nml_path).unwrap();
+
+        assert_eq!(outcome.unmatched.len(), 1);
+        assert_eq!(outcome.unmatched[0].reason, "file-not-found");
     }
 }
