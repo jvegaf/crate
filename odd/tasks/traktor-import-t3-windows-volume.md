@@ -84,35 +84,28 @@ Observed on the analysis machine:
 - **Integer boundary**: mapped positions keep full `f64` ms; the single rounding point is
   `traktor_import::round_ms_to_column` (`8f7ef31`). Do not reintroduce rounding in the mapper.
 
-## The decision this task must make (unresolved — the implementer decides, with a reason)
+## Decision (made — do not relitigate)
 
-There are two honest resolutions and they are not equivalent. Pick ONE, document why:
+Hybrid resolution (recorded for this task; D3 remains the parent decision this implements):
 
-1. **Anchor the drive to a mount.** On WSL, rewrite `C:` → `/mnt/c/`; on macOS, optionally
-   probe `/Volumes/<X>/`. Resolves real files, but requires hardcoding mount conventions and
-   is wrong for a drive mounted elsewhere.
-2. **Report unresolved-by-location, never silently.** Keep the drive in the path
-   representation (`C:/Users/...`) and give `resolve_track_id` a distinct reason so the dry-run
-   report says "cannot resolve a Windows volume on this host" instead of "file not found".
+- `path::resolve_location` returns a `LocationResolution` (resolved/unresolved) instead of a bare `String`; `resolve_primary_key` matches.
+- Non-drive `VOLUME` → `Resolved`, byte-identical behaviour to today on every OS.
+- `cfg!(windows)` with a drive letter → `Resolved` with the drive prefix, exactly as today.
+- Non-Windows host with a Windows drive letter → probe the host's conventional mount root for that letter (Linux/WSL `/mnt/<lowercase-letter>`, macOS `/Volumes/<Letter>`); if that root exists as a directory, resolve against it (`Resolved`).
+- If no conventional mount root exists, return `UnresolvedWindowsDrive` (keeps the drive in a display path like `C:/Users/...`) — the real import reports a distinct reason `location-unresolved`, never `file-not-found`.
 
-Option 2 is the conservative default: it never guesses a mount and never lies about why an
-entry was skipped. Option 1 is what makes the real export import on this machine. A hybrid
-(attempt the mount, fall back to the honest reason) is acceptable if both paths are tested.
-
-**Whatever you pick, the `file-not-found` reason string must stop being emitted for an entry
-whose path was mangled by this function.** That is the actual defect: the report is wrong, not
-just the path.
+Rationale: resolves real files when the conventional mount is present (WSL/macOS) without guessing arbitrary mounts; never lies about why an entry was skipped when it is not. The probe is injected (`resolve_location_with` / `resolve_primary_key_with` take a `mount_exists` predicate) so unit tests are deterministic on any host. The mapper carries `location_resolved` so the import can distinguish "unresolved on this host" from "resolved but missing on disk". The `file-not-found` reason is never emitted for an entry whose location could not be resolved.
 
 ## Tasks
 
-- [ ] **T3a — `path.rs`**: stop dropping a Windows drive silently. Introduce a resolved/
+- [x] **T3a — `path.rs`**: stop dropping a Windows drive silently. Introduce a resolved/
       unresolved distinction rather than returning a `String` that pretends to be a real path.
       Keep the behaviour for a non-drive `VOLUME` (a mounted volume path is kept on every OS)
       and for a Windows host (`C:` becomes the prefix) exactly as it is today.
-- [ ] **T3b — `traktor_import.rs`**: give `UnmatchedTraktorTrack` a reason that distinguishes
+- [x] **T3b — `traktor_import.rs`**: give `UnmatchedTraktorTrack` a reason that distinguishes
       "the file does not exist" from "the location cannot be resolved on this host". Do not
       report the second as the first.
-- [ ] **T3c — `tests/mod.rs`**: unit-test both branches on the host running the suite
+- [x] **T3c — `tests/mod.rs`**: unit-test both branches on the host running the suite
       (`cfg!(windows)` and the non-Windows path), plus a case with a non-drive `VOLUME` that
       must keep working unchanged.
 - [ ] **T3d — end-to-end observation**: on the Windows machine, run the real import against
@@ -150,10 +143,10 @@ just the path.
 
 | Task | State | Evidence |
 | --- | --- | --- |
-| T3a | not started | — |
-| T3b | not started | — |
-| T3c | not started | — |
-| T3d | not started | blocked on reaching a Windows host with the real export |
+| T3a | done | `path::resolve_location`/`resolve_primary_key` return `LocationResolution` (`Resolved` / `UnresolvedWindowsDrive`); injected `mount_exists` probe (`resolve_location_with`/`resolve_primary_key_with`) + `conventional_mount_root`. Non-drive volume path is byte-identical; Windows native branch unchanged; non-Windows Windows-drive probes `/mnt/<lowercase>` (Linux) / `/Volumes/<Letter>` (macOS), falls back to unresolved with drive-preserved display path. |
+| T3b | done | `TraktorImportService::resolve_track_id` returns reason `location-unresolved` before any existence check when `location_resolved == false`; `file-not-found` remains for resolved-but-missing paths. `UnmatchedTraktorTrack.reason` doc + TS type + `TraktorTab.reasonLabel` + `en.json` key `settings.traktor.reasonLocationUnresolved` mirrored. |
+| T3c | done | Added deterministic tests: `windows_drive_location_unresolved_when_mount_absent` (probe=false, asserts unresolved + drive-preserved display path + primary-key agreement), `windows_drive_location_resolves_against_conventional_mount_when_present` (probe=true on conventional root, asserts resolved mount path; Windows-native branch asserted on Windows), `non_drive_volume_resolves_identically_on_every_os` + `non_drive_primary_key_resolves_identically_on_every_os` (probe panics if called). Import-side: `unresolved_windows_drive_is_reported_as_location_unresolved` (reason=`location-unresolved`, never `file-not-found`) and preserve contrast `missing_file_is_reported_as_file_not_found_not_unresolved`. `real_collection` extended with resolved/unresolved counts. |
+| T3d | not started | blocked on reaching a Windows host with the real export (`data/collection.nml`) |
 
 Baseline entering this task: `cargo test --features desktop` → **621 passed, 0 failed, 11 ignored**;
-`real_collection --ignored` → 1 passed.
+`real_collection --ignored` → 1 passed (baseline on the machine that held the real export). Post-change (Linux, no `/mnt/c`): `cargo test --features desktop` → **627 passed, 0 failed, 11 ignored** (+6 new tests over the 621 baseline). `real_collection --ignored` → skipped gracefully on this host (`data/collection.nml` not present), so the 264-track resolved/unresolved split was not observed here and T3d remains blocked.

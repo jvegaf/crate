@@ -1374,6 +1374,8 @@ export interface TraktorMappedCue {
 /** A track as it would be imported. Mirrors `MappedTrack` in `mapper.rs`. */
 export interface TraktorMappedTrack {
 	file_path: string
+	/** Whether `file_path` resolved to a host path on this machine. False means a Windows drive volume has no matching mount root here. */
+	location_resolved: boolean
 	title: string | null
 	artist: string | null
 	album: string | null
@@ -1540,7 +1542,7 @@ export interface TraktorImportPlan {
 
 /**
  * A Traktor entry that could not be imported, with the reason it was skipped.
- * `reason` is one of `"file-not-found"`, `"hash-failed"` or `"metadata-failed"`.
+ * `reason` is one of `"file-not-found"`, `"location-unresolved"`, `"hash-failed"` or `"metadata-failed"`.
  */
 export interface TraktorUnmatchedTrack {
 	file_path: string

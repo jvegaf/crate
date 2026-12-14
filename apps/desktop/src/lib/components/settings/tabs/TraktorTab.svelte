@@ -100,6 +100,8 @@
 		switch (reason) {
 			case 'file-not-found':
 				return $translate('settings.traktor.reasonFileNotFound')
+			case 'location-unresolved':
+				return $translate('settings.traktor.reasonLocationUnresolved')
 			case 'hash-failed':
 				return $translate('settings.traktor.reasonHashFailed')
 			case 'metadata-failed':

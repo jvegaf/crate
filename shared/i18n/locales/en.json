@@ -215,6 +215,7 @@
 			"unmatchedTitle": "Unmatched files",
 			"skippedInternal": "Skipped internal playlists",
 			"reasonFileNotFound": "File not found",
+			"reasonLocationUnresolved": "Location cannot be resolved on this host",
 			"reasonHashFailed": "Hash failed",
 			"reasonMetadataFailed": "Metadata failed"
 		},
